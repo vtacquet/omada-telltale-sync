@@ -56,6 +56,7 @@ networks = ["192.168.0.0/16"]
 
    # Optional: label clients in the dashboard. Use your own subnet.
    [reverse_dns]
+   enabled = true
    networks = ["192.168.0.0/16"]
    ```
 6. Don't forget to go into TelltaleDNS "Settings" - "Query Handling" - "Device names from reverse DNS" and enable "Name devices from reverse DNS"
