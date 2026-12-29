@@ -1,0 +1,10 @@
+services:
+  omada-telltale-sync:
+    build: .
+    container_name: ${SYNC_CONTAINER:-omada-telltale-sync}
+    restart: unless-stopped
+    # Share the TelltaleDNS process namespace so it can be sent SIGHUP
+    pid: "container:${TELLTALE_CONTAINER:-telltale}"
+    env_file: .env
+    volumes:
+      - ${HOSTS_DIR:-./hosts}:/hosts
