@@ -58,6 +58,7 @@ networks = ["192.168.0.0/16"]
    [reverse_dns]
    networks = ["192.168.0.0/16"]
    ```
+6. Don't forget to go into TelltaleDNS "Settings" - "Query Handling" - "Device names from reverse DNS" and "enable Name devices from reverse DNS"
 
 In a cluster, run one sync next to each node.
 
