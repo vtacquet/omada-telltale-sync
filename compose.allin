@@ -1,0 +1,25 @@
+  telltale-sync:
+    hostname: telltale-sync
+    container_name: telltale-sync
+    build:
+     context: /opt/docker/telltale/omada-telltale-sync
+    restart: unless-stopped
+    pid: "service:telltale"
+    depends_on:
+      telltale:
+        condition: service_started
+        restart: true
+    volumes:
+     - /etc/localtime:/etc/localtime:ro
+     - /opt/docker/telltale/hosts:/hosts
+    environment:
+     - TZ=Europe/Brussels
+     - OMADA_HOST=https://your-controller:8043
+     - OMADA_SITE=your-site
+     - OMADA_CID=your-omadac-id
+     - CLIENT_ID=your-client-id
+     - CLIENT_SECRET=your-client-secret
+     - VERIFY_SSL=false
+     - TELLTALE_CONTAINER=telltale
+     - STATIC_HOSTS=192.168.1.1=my_manual_host1,192.168.1.2=my_manual_host2
+     - SYNC_INTERVAL=300
