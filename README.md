@@ -10,6 +10,25 @@ https://hub.docker.com/repository/docker/vtacquet/omada-telltale-sync
 
 check compose.allin or compose.yaml with .env.example
 
+Add the extra volume to TelltaleDNS
+```
+  telltale:
+  ...
+    volumes:
+     - /opt/docker/telltale/hosts:/etc/telltale/hosts:ro      # hosts folder
+  ...
+```
+
+Add this to telltale.toml and restart TelltaleDNS
+```
+[local]
+hosts_files = ["/etc/telltale/hosts/omada.clients", "/etc/telltale/hosts/omada.devices"]
+
+# Optional: show names in the dashboard. Use your own subnet.
+[reverse_dns]
+networks = ["192.168.0.0/16"]
+```
+
 
 ## Setup
 
