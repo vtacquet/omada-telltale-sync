@@ -1,8 +1,7 @@
   telltale-sync:
     hostname: telltale-sync
     container_name: telltale-sync
-    build:
-     context: /opt/docker/telltale/omada-telltale-sync
+    image: vtacquet/omada-telltale-sync:latest
     restart: unless-stopped
     pid: "service:telltale"
     depends_on:
