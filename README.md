@@ -4,6 +4,13 @@ Show TP-Link Omada client names in [TelltaleDNS](https://github.com/paimonsoror/
 
 A small sidecar reads the client list from the Omada Open API, writes it as hosts files and sends TelltaleDNS a `SIGHUP`, which reloads without a restart. No Docker socket needed.
 
+## Docker
+
+https://hub.docker.com/repository/docker/vtacquet/omada-telltale-sync
+
+check compose.allin or compose.yaml with .env.example
+
+
 ## Setup
 
 1. In Omada, create an Open API application in client credentials mode.
