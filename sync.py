@@ -3,6 +3,8 @@
 
 Author: Vincent Tacquet <vincent.tacquet@gmail.com>
 """
+import ipaddress
+import json
 import os
 import re
 import signal
@@ -10,9 +12,11 @@ import sys
 import time
 
 import requests
+import urllib3
 
 MAC = re.compile(r"([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}")
 REQUIRED = ("OMADA_HOST", "OMADA_SITE", "OMADA_CID", "CLIENT_ID", "CLIENT_SECRET")
+SCOPE_ALL = 0  # 1 = online, 2 = offline, 3 = blocked
 
 
 def env(name, default=""):
@@ -34,25 +38,28 @@ def api(session, method, path, **kwargs):
 
 
 def fetch_clients():
-    session, cid = requests.Session(), env("OMADA_CID")
-    token = api(session, "POST", "/openapi/authorize/token?grant_type=client_credentials",
-                json={"omadacId": cid, "client_id": env("CLIENT_ID"),
-                      "client_secret": env("CLIENT_SECRET")})["accessToken"]
-    session.headers["Authorization"] = f"AccessToken={token}"
-    sites = api(session, "GET", f"/openapi/v1/{cid}/sites?pageSize=100&page=1")["data"]
-    site = next((s["siteId"] for s in sites if s.get("name") == env("OMADA_SITE")), None)
-    if site is None:
-        raise ValueError(f"Site '{env('OMADA_SITE')}' not found")
-    clients, page = [], 1
-    while True:
-        result = api(session, "POST", f"/openapi/v2/{cid}/sites/{site}/clients",
-                     json={"page": page, "pageSize": 200})
-        rows = result.get("data") or []
-        clients += rows
-        total = result.get("totalRows")
-        if len(rows) < 200 or (total is not None and len(clients) >= int(total)):
-            return clients
-        page += 1
+    """Every client the controller remembers, online and offline."""
+    cid = env("OMADA_CID")
+    with requests.Session() as session:
+        token = api(session, "POST", "/openapi/authorize/token?grant_type=client_credentials",
+                    json={"omadacId": cid, "client_id": env("CLIENT_ID"),
+                          "client_secret": env("CLIENT_SECRET")})["accessToken"]
+        session.headers["Authorization"] = f"AccessToken={token}"
+        sites = api(session, "GET", f"/openapi/v1/{cid}/sites?pageSize=100&page=1")["data"]
+        site = next((s["siteId"] for s in sites if s.get("name") == env("OMADA_SITE")), None)
+        if site is None:
+            raise ValueError(f"Site '{env('OMADA_SITE')}' not found")
+        clients, page = [], 1
+        while True:
+            result = api(session, "POST", f"/openapi/v2/{cid}/sites/{site}/clients",
+                         json={"page": page, "pageSize": 200, "scope": SCOPE_ALL,
+                               "filters": {}})
+            rows = result.get("data") or []
+            clients += rows
+            total = result.get("totalRows")
+            if len(rows) < 200 or (total is not None and len(clients) >= int(total)):
+                return clients
+            page += 1
 
 
 def clean(raw):
@@ -73,22 +80,62 @@ def static_hosts():
     hosts = {}
     for item in env("STATIC_HOSTS").split(","):
         ip, _, name = item.partition("=")
-        if ip.strip() and clean(name.strip()):
-            hosts[ip.strip()] = clean(name.strip())
+        ip, name = ip.strip(), clean(name.strip())
+        if not ip or not name:
+            continue
+        try:
+            hosts[str(ipaddress.ip_address(ip))] = name
+        except ValueError:
+            log(f"Ignoring invalid IP in STATIC_HOSTS: {ip}")
     return hosts
+
+
+def remember(clients, memory, now):
+    """Merge the Omada rows into what we saw before, keyed by MAC."""
+    merged = dict(memory)
+    for row in clients:
+        mac = row.get("mac")
+        if not mac:
+            continue
+        old = memory.get(mac, {})
+        online = bool(row.get("active"))
+        seen = now if online else max((row.get("lastSeen") or 0) / 1000, old.get("seen", 0))
+        ip = row.get("ip") or old.get("ip")
+        name = hostname(row) or old.get("name")
+        if ip and name:
+            merged[mac] = {"ip": ip, "name": name, "seen": seen, "online": online}
+    # a client that Omada no longer returns is not online anymore
+    returned = {row.get("mac") for row in clients}
+    for mac in merged.keys() - returned:
+        merged[mac] = {**merged[mac], "online": False}
+    return merged
+
+
+def client_hosts(memory, static, now, max_age):
+    """Build {ip: name} from the remembered clients. max_age 0 = never expire."""
+    recent = [c for c in memory.values()
+              if c["online"] or not max_age or now - c["seen"] <= max_age]
+    # one owner per IP: online wins, then the most recently seen
+    by_ip = {c["ip"]: c for c in sorted(recent, key=lambda c: (c["online"], c["seen"]))}
+    # a recreated container gets a new MAC: drop the stale twin of an online name
+    online = {c["name"] for c in by_ip.values() if c["online"]}
+    found = {ip: c["name"] for ip, c in by_ip.items()
+             if ip not in static and (c["online"] or c["name"] not in online)}
+    names = list(found.values())
+    return {ip: f"{n}-{ip.split('.')[-1]}" if names.count(n) > 1 else n
+            for ip, n in found.items()}
 
 
 def render(hosts):
     return "".join(f"{ip} {name}\n" for ip, name in sorted(hosts.items()))
 
 
-def client_hosts(clients, static):
-    found = {c["ip"]: hostname(c) for c in clients if c.get("ip") and hostname(c)}
-    if not found:
-        raise RuntimeError("no usable clients returned")
-    names = list(found.values())
-    return {ip: f"{n}-{ip.split('.')[-1]}" if names.count(n) > 1 else n
-            for ip, n in found.items() if ip not in static}
+def load_memory(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, ValueError):
+        return {}
 
 
 def write_if_changed(path, content):
@@ -121,19 +168,36 @@ def main():
     missing = [name for name in REQUIRED if not env(name)]
     if missing:
         sys.exit(f"Not set: {', '.join(missing)}")
+    if env("VERIFY_SSL", "true").lower() == "false":
+        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
     directory = env("OUTPUT_DIR", "/hosts")
     clients_file = os.path.join(directory, env("CLIENTS_FILE", "omada.clients"))
     devices_file = os.path.join(directory, env("DEVICES_FILE", "omada.devices"))
+    memory_file = os.path.join(directory, ".omada.state.json")
     interval = int(env("SYNC_INTERVAL", "300"))
+    max_age = float(env("CLIENT_MAX_AGE_HOURS", "24")) * 3600
+    memory = load_memory(memory_file)
     pending = True  # always reload once after start
     while True:
         static = static_hosts()
         if write_if_changed(devices_file, render(static)):
             pending = True
         try:
-            hosts = client_hosts(fetch_clients(), static)
+            clients = fetch_clients()
+            if not clients:
+                raise RuntimeError("no clients returned")
+            now = time.time()
+            memory = remember(clients, memory, now)
+            if max_age:  # forget expired entries
+                memory = {m: c for m, c in memory.items()
+                          if c["online"] or now - c["seen"] <= max_age}
+            write_if_changed(memory_file, json.dumps(memory, sort_keys=True))
+            hosts = client_hosts(memory, static, now, max_age)
+            if not hosts and not static:
+                raise RuntimeError("no usable clients returned")
             if write_if_changed(clients_file, render(hosts)):
-                log(f"Wrote {len(hosts)} client names")
+                online = sum(bool(c.get("active")) for c in clients)
+                log(f"Wrote {len(hosts)} client names ({online} online in Omada)")
                 pending = True
         except Exception as exc:  # keep the last good file
             log(f"Error: {exc}")
